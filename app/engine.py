@@ -32,7 +32,12 @@ class Backend(Protocol):
 
     def unload(self) -> None: ...
 
-    def transcribe(self, samples: np.ndarray, language: Optional[str]) -> dict:
+    def transcribe(
+        self,
+        samples: np.ndarray,
+        language: Optional[str],
+        initial_prompt: Optional[str] = None,
+    ) -> dict:
         """Return {"text": str, "language": str | None}."""
         ...
 
@@ -65,11 +70,18 @@ class Engine:
                 self._worker.submit(self._load)
             return self._state
 
-    def transcribe(self, samples: np.ndarray, language: Optional[str]) -> dict:
+    def transcribe(
+        self,
+        samples: np.ndarray,
+        language: Optional[str],
+        initial_prompt: Optional[str] = None,
+    ) -> dict:
         """Transcribe on the worker thread. Raises NotReady while the model loads."""
         if self.start() != READY:
             raise NotReady()
-        future: Future = self._worker.submit(self._backend.transcribe, samples, language)
+        future: Future = self._worker.submit(
+            self._backend.transcribe, samples, language, initial_prompt
+        )
         result = future.result()
         with self._lock:
             self._last_used = time.monotonic()

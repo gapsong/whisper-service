@@ -73,6 +73,7 @@ Any client can use it; the protocol is three plain HTTP calls.
 | `/health` | GET | `{"model", "state", "ready"}`; `state` is `sleeping` or `ready`. |
 | `/start` | POST | Starts loading the model and returns the same body at once. |
 | `/transcribe` | POST | Body: 16 kHz mono 16-bit WAV; header `X-Language: de`, `en` or `auto` -> `{"text", "language", "ms"}`. |
+| `/dictionary` | GET / PUT | Read or update custom words (`initial_prompt`) and exact replacements: `{"words": [...], "replacements": {...}}`. Stored in `~/.config/whisper-service/dictionary.json` (auto-reloaded on file changes). |
 
 A client calls `/start` when recording begins, polls `/health` until `ready`, then sends the audio.
 While the model is still loading, `/transcribe` answers HTTP 503, so a client can simply retry.
@@ -116,10 +117,11 @@ Run the server in the foreground:
 uv run uvicorn --factory app.server:create_default_app --host 127.0.0.1 --port 9876
 ```
 
-`WHISPER_MODEL` (any [mlx-community whisper model](https://huggingface.co/mlx-community)) and `WHISPER_IDLE_UNLOAD_SECONDS` change the model and the idle timeout for such a run.
+`WHISPER_MODEL` (any [mlx-community whisper model](https://huggingface.co/mlx-community)), `WHISPER_IDLE_UNLOAD_SECONDS`, and `WHISPER_DICTIONARY_PATH` change the model, idle timeout, and dictionary file path.
 
 ```
 app/audio.py         WAV bytes -> float samples, strict 16 kHz / 16-bit
+app/dictionary.py    custom words (initial_prompt) and word-boundary replacements
 app/vad.py           keep only the speech (Silero VAD); empty if nobody spoke
 app/engine.py        sleeping / loading / ready, idle unload, the worker thread
 app/mlx_backend.py   whisper on MLX (load, unload, transcribe)

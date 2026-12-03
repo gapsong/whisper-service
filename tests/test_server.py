@@ -6,6 +6,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from app.dictionary import DictionaryStore
 from app.engine import LOADING, READY, SLEEPING, Engine
 from app.server import create_app
 from tests.wav import fixture_bytes, one_second_of_silence
@@ -16,12 +17,14 @@ SPEECH = fixture_bytes("speech_message.wav")
 class FakeBackend:
     """Stands in for whisper. Loading blocks until the test allows it."""
 
-    def __init__(self):
+    def __init__(self, reply_text="Hallo Welt"):
         self.allow_load = threading.Event()
         self.fail_next_load = False
         self.loads = 0
         self.unloads = 0
         self.languages = []
+        self.prompts = []
+        self.reply_text = reply_text
 
     def load(self):
         self.allow_load.wait(timeout=5)
@@ -33,9 +36,10 @@ class FakeBackend:
     def unload(self):
         self.unloads += 1
 
-    def transcribe(self, samples, language):
+    def transcribe(self, samples, language, initial_prompt=None):
         self.languages.append(language)
-        return {"text": "Hallo Welt", "language": language or "de"}
+        self.prompts.append(initial_prompt)
+        return {"text": self.reply_text, "language": language or "de"}
 
 
 def wait_for(condition, timeout=3.0):
@@ -52,8 +56,8 @@ def backend():
     return FakeBackend()
 
 
-def make_client(backend, idle_unload_seconds=60.0):
-    return TestClient(create_app(backend, "test-model", idle_unload_seconds))
+def make_client(backend, idle_unload_seconds=60.0, dictionary_store=None):
+    return TestClient(create_app(backend, "test-model", idle_unload_seconds, dictionary_store))
 
 
 def is_ready(client):
@@ -195,3 +199,45 @@ def test_failed_load_falls_back_to_sleeping_and_can_retry(backend):
         assert backend.loads == 1
     finally:
         engine.shutdown()
+
+
+def test_dictionary_endpoints_and_transcription_hook(tmp_path):
+    backend = FakeBackend(reply_text="Hallo Super base und super-base!")
+    backend.allow_load.set()
+    store = DictionaryStore(tmp_path / "dictionary.json")
+
+    with make_client(backend, dictionary_store=store) as client:
+        assert client.get("/dictionary").json() == {"words": [], "replacements": {}}
+
+        put_resp = client.put(
+            "/dictionary",
+            json={
+                "words": ["Supabase", "supabase", "Kubernetes"],
+                "replacements": {"Super base": "Supabase", "super-base": "Supabase"},
+            },
+        )
+        assert put_resp.status_code == 200
+        assert put_resp.json() == {
+            "words": ["Supabase", "Kubernetes"],
+            "replacements": {"Super base": "Supabase", "super-base": "Supabase"},
+        }
+        assert client.get("/dictionary").json() == put_resp.json()
+
+        client.post("/start")
+        wait_for(lambda: is_ready(client))
+
+        resp = client.post(
+            "/transcribe",
+            content=SPEECH,
+            headers={"Content-Type": "audio/wav", "X-Language": "de"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["text"] == "Hallo Supabase und Supabase!"
+        assert backend.prompts == ["Supabase, Kubernetes"]
+
+
+def test_dictionary_put_rejects_oversized_word(backend):
+    with make_client(backend) as client:
+        resp = client.put("/dictionary", json={"words": ["x" * 250], "replacements": {}})
+        assert resp.status_code == 400
+        assert "characters" in resp.json()["detail"]

@@ -31,7 +31,12 @@ class MlxWhisperBackend:
         ModelHolder.model_path = None
         mx.clear_cache()
 
-    def transcribe(self, samples: np.ndarray, language: Optional[str]) -> dict:
+    def transcribe(
+        self,
+        samples: np.ndarray,
+        language: Optional[str],
+        initial_prompt: Optional[str] = None,
+    ) -> dict:
         result = mlx_whisper.transcribe(
             samples,
             path_or_hf_repo=self.model_repo,
@@ -40,6 +45,7 @@ class MlxWhisperBackend:
             # Each utterance stands alone. Feeding the previous window's text
             # back in only helps long recordings and invites repetition loops.
             condition_on_previous_text=False,
+            initial_prompt=initial_prompt,
             verbose=None,
         )
         return {"text": result["text"].strip(), "language": result.get("language")}
