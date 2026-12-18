@@ -8,17 +8,30 @@ It is the backend for [mac-voice-dictation](https://github.com/gapsong/mac-voice
 
 ## Quick start
 
-You need a Mac with Apple Silicon (M1 or newer).
+You need a Mac with Apple Silicon (M1 or newer) and about 3.5 GB of free disk.
+Git, Homebrew and the Xcode Command Line Tools are not needed.
+Paste this line into Terminal:
 
 ```sh
-git clone https://github.com/gapsong/whisper-service.git
-cd whisper-service
-scripts/install.sh
+cd ~ && curl -fsSL https://github.com/gapsong/whisper-service/archive/refs/heads/main.tar.gz | tar xz && mv whisper-service-main whisper-service && whisper-service/scripts/install.sh
 ```
 
-That is all.
-The script installs [uv](https://docs.astral.sh/uv/) if it is missing (with Homebrew if you have it, else with uv's official installer), then Python and the dependencies, sets the server up to start at login, and downloads the model once (~1.6 GB, a few minutes).
-When it prints `ready`, install the [Mac app](https://github.com/gapsong/mac-voice-dictation) - it finds the server on its own.
+The script installs [uv](https://docs.astral.sh/uv/) if it is missing (with Homebrew if you have it, else with uv's official installer).
+uv then installs Python 3.12 and the dependencies (~1.3 GB).
+The script sets the server up to start at login and downloads the model once (~1.6 GB).
+This takes several minutes and ends with `==> ready: whisper-service answers on http://127.0.0.1:9876`.
+Then install the [Mac app](https://github.com/gapsong/mac-voice-dictation). It finds the server on its own.
+
+- Keep the folder at `~/whisper-service`. The login item starts the server from there, so moving or deleting the folder stops it.
+- A `Failed to patch the install name` warning from uv is harmless.
+- macOS shows "App Background Activity: “python” can run in the background".
+  **System Settings → General → Login Items & Extensions** lists `python` as an item from an unidentified developer.
+  That is this server. Leave it on.
+- To update, run `rm -rf ~/whisper-service`, then the same line again.
+  The model in `~/.cache/huggingface` and your dictionary in `~/.config/whisper-service` stay.
+
+With Git you can use `git clone https://github.com/gapsong/whisper-service.git` and `whisper-service/scripts/install.sh` instead, and update with `git pull && scripts/install.sh`.
+On a Mac without the Command Line Tools, `git` only opens their installer (sometimes behind Terminal), so use the line above there.
 
 The server listens on `http://127.0.0.1:9876` only, so nothing outside your Mac can reach it.
 
@@ -96,11 +109,11 @@ Clients that speak this protocol:
 
 | Problem | Fix |
 | --- | --- |
-| Is it running? | `curl http://127.0.0.1:9876/health` |
+| Is it running? | `curl http://127.0.0.1:9876/health`; `"state":"sleeping"` is normal after 30 idle minutes |
 | Something fails | read `~/Library/Logs/whisper-service.log` |
-| Restart it | `scripts/install.sh` (safe to run any time) |
-| Update | `git pull && scripts/install.sh` |
-| Remove it | `scripts/uninstall.sh`, then delete the folder; the model lives in `~/.cache/huggingface` |
+| Restart it | `~/whisper-service/scripts/install.sh` (safe to run any time) |
+| Update | see [Quick start](#quick-start) |
+| Remove it | `~/whisper-service/scripts/uninstall.sh`, then delete the folder; the model lives in `~/.cache/huggingface` |
 
 ## Development
 
