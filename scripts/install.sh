@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Install whisper-service as a macOS LaunchAgent: it starts at login, restarts
-# if it crashes, and listens on 127.0.0.1 only. Then download and warm up the
-# model, so the very first dictation is instant. Safe to run again after a
+# if it crashes, and listens on 127.0.0.1 only. The model is downloaded here,
+# once; the service itself runs with the network off for Hugging Face
+# (HF_HUB_OFFLINE=1) and loads the model from ~/.cache/huggingface only. Then
+# the model is warmed up, so the very first dictation is instant. Safe to run again after a
 # `git pull` - it re-syncs the dependencies and restarts the service.
 #
 #   scripts/install.sh            install or update, then restart
@@ -47,6 +49,12 @@ fi
 echo "==> installing dependencies (uv.lock)"
 (cd "$REPO_DIR" && "$UV" sync --frozen --no-dev --compile-bytecode)
 
+# The only model download, in the foreground so its progress is visible. The
+# service gets HF_HUB_OFFLINE=1 below and never downloads anything itself.
+# HF_HUB_OFFLINE=0 overrides an offline setting in the user's own shell.
+echo "==> downloading the model (the first time ~1.6 GB, give it a few minutes)"
+(cd "$REPO_DIR" && HF_HUB_OFFLINE=0 "$REPO_DIR/.venv/bin/python" -m app.model_source >/dev/null)
+
 echo "==> writing $PLIST"
 mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"
 cat > "$PLIST" <<EOF
@@ -68,6 +76,13 @@ cat > "$PLIST" <<EOF
     <string>--port</string>
     <string>$PORT</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HF_HUB_OFFLINE</key>
+    <string>1</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key>
+    <string>1</string>
+  </dict>
   <key>WorkingDirectory</key>
   <string>$REPO_DIR</string>
   <key>RunAtLoad</key>
@@ -106,15 +121,14 @@ if [ "$up" != 1 ]; then
 fi
 echo "==> running: $URL  (log: $LOG)"
 
-# Load the model now. The first time this downloads it (~1.6 GB) into
-# ~/.cache/huggingface; later runs only load it from disk (well under a second).
-echo "==> loading the model (the first time downloads ~1.6 GB, give it a few minutes)"
+# Load the model now, from disk (well under a second), and warm it up.
+echo "==> loading the model"
 log_offset=$(wc -c < "$LOG")
 curl -fsS -X POST "$URL/start" >/dev/null
 waited=0
 until curl -fsS "$URL/health" 2>/dev/null | grep -q '"ready":true'; do
-  # A failed load (e.g. no internet for the download) drops the service back
-  # to sleeping and logs why; stop here instead of waiting for nothing.
+  # A failed load drops the service back to sleeping and logs why; stop here
+  # instead of waiting for nothing.
   if tail -c +"$((log_offset + 1))" "$LOG" | grep -q "loading the whisper model failed"; then
     echo "loading the model failed - the reason is at the end of $LOG" >&2
     exit 1

@@ -41,9 +41,9 @@ from app.dictionary import (
     DictionaryValidationError,
 )
 from app.engine import READY, SLEEPING, Backend, Engine, NotReady
+from app.model_source import DEFAULT_MODEL
 from app.vad import keep_speech, warm_up
 
-DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_IDLE_UNLOAD_SECONDS = 30 * 60
 
 
