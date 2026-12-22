@@ -2,7 +2,7 @@
 
 Local speech-to-text for push-to-talk dictation on Apple Silicon.
 It runs OpenAI's whisper `large-v3-turbo` on the Mac's own GPU via [MLX](https://github.com/ml-explore/mlx) and answers in about 0.2 seconds.
-No cloud, no account, no other machine - dictation keeps working offline.
+No cloud, no account, no other machine - dictation keeps working offline (see [Privacy](#privacy)).
 
 It is the backend for [mac-voice-dictation](https://github.com/gapsong/mac-voice-dictation): hold a key, speak, release, and the text appears at your cursor in any app.
 
@@ -34,6 +34,14 @@ With Git you can use `git clone https://github.com/gapsong/whisper-service.git` 
 On a Mac without the Command Line Tools, `git` only opens their installer (sometimes behind Terminal), so use the line above there.
 
 The server listens on `http://127.0.0.1:9876` only, so nothing outside your Mac can reach it.
+
+## Privacy
+
+- The server listens on `127.0.0.1` only; nothing outside your Mac can reach it.
+- Your audio and the text never leave your Mac.
+- No account, no telemetry (`HF_HUB_DISABLE_TELEMETRY=1`).
+- The only network access is during install: uv, Python and the Python packages, and the model (from Hugging Face).
+- After that it works fully offline. The server runs with `HF_HUB_OFFLINE=1` and loads the model from `~/.cache/huggingface` without asking Hugging Face for updates, also when it wakes up after an idle unload.
 
 ## Numbers
 
@@ -111,6 +119,7 @@ Clients that speak this protocol:
 | --- | --- |
 | Is it running? | `curl http://127.0.0.1:9876/health`; `"state":"sleeping"` is normal after 30 idle minutes |
 | Something fails | read `~/Library/Logs/whisper-service.log` |
+| Log says `is not downloaded and HF_HUB_OFFLINE is set` | the model was deleted from `~/.cache/huggingface`; run `~/whisper-service/scripts/install.sh` to download it again |
 | Restart it | `~/whisper-service/scripts/install.sh` (safe to run any time) |
 | Update | see [Quick start](#quick-start) |
 | Remove it | `~/whisper-service/scripts/uninstall.sh`, then delete the folder; the model lives in `~/.cache/huggingface` |
@@ -130,17 +139,18 @@ Run the server in the foreground:
 uv run uvicorn --factory app.server:create_default_app --host 127.0.0.1 --port 9876
 ```
 
-`WHISPER_MODEL` (any [mlx-community whisper model](https://huggingface.co/mlx-community)), `WHISPER_IDLE_UNLOAD_SECONDS`, and `WHISPER_DICTIONARY_PATH` change the model, idle timeout, and dictionary file path.
+`WHISPER_MODEL` (any [mlx-community whisper model](https://huggingface.co/mlx-community), downloaded on first use, or a local model directory), `WHISPER_IDLE_UNLOAD_SECONDS`, and `WHISPER_DICTIONARY_PATH` change the model, idle timeout, and dictionary file path.
 
 ```
 app/audio.py         WAV bytes -> float samples, strict 16 kHz / 16-bit
 app/dictionary.py    custom words (initial_prompt) and word-boundary replacements
 app/vad.py           keep only the speech (Silero VAD); empty if nobody spoke
+app/model_source.py  model repo -> local directory; downloads only if not cached
 app/engine.py        sleeping / loading / ready, idle unload, the worker thread
 app/mlx_backend.py   whisper on MLX (load, unload, transcribe)
 app/server.py        the HTTP API (FastAPI)
 scripts/install.sh   install, update and restart the LaunchAgent
-tests/               API, audio and VAD tests
+tests/               API, audio, VAD and offline model loading tests
 ```
 
 ## License
