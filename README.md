@@ -120,6 +120,7 @@ Clients that speak this protocol:
 | Is it running? | `curl http://127.0.0.1:9876/health`; `"state":"sleeping"` is normal after 30 idle minutes |
 | Something fails | read `~/Library/Logs/whisper-service.log` |
 | Log says `is not downloaded and HF_HUB_OFFLINE is set` | the model was deleted from `~/.cache/huggingface`; run `~/whisper-service/scripts/install.sh` to download it again |
+| Output in English although the language is German | fixed in this version: whisper now decodes greedily only (no sampling fallback, which drifted into an English translation on noisy audio) and the dictionary prompt starts with `Diktat auf Deutsch:`; each request logs its decode numbers (no text) |
 | Restart it | `~/whisper-service/scripts/install.sh` (safe to run any time) |
 | Update | see [Quick start](#quick-start) |
 | Remove it | `~/whisper-service/scripts/uninstall.sh`, then delete the folder; the model lives in `~/.cache/huggingface` |
@@ -147,10 +148,11 @@ app/dictionary.py    custom words (initial_prompt) and word-boundary replacement
 app/vad.py           keep only the speech (Silero VAD); empty if nobody spoke
 app/model_source.py  model repo -> local directory; downloads only if not cached
 app/engine.py        sleeping / loading / ready, idle unload, the worker thread
+app/decoding.py      greedy decoding, prompt per language, repetition-loop guard
 app/mlx_backend.py   whisper on MLX (load, unload, transcribe)
 app/server.py        the HTTP API (FastAPI)
 scripts/install.sh   install, update and restart the LaunchAgent
-tests/               API, audio, VAD and offline model loading tests
+tests/               API, audio, VAD, decoding and offline model loading tests
 ```
 
 ## License
