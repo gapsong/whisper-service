@@ -22,6 +22,7 @@ the model sleeps - otherwise whisper would answer it with "Vielen Dank.".
 two-value enum, so "loading" is reported as "sleeping" with ready=false.
 """
 
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -127,6 +128,11 @@ def create_default_app() -> FastAPI:
     """Entry point for uvicorn (`--factory app.server:create_default_app`)."""
     from app.mlx_backend import MlxWhisperBackend
 
+    # uvicorn configures only its own loggers. Without a root handler the
+    # per-request decode line (app.mlx_backend, INFO, numbers only) would
+    # never reach the server log; other libraries stay at WARNING.
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("app").setLevel(logging.INFO)
     model = os.environ.get("WHISPER_MODEL", DEFAULT_MODEL)
     idle = float(os.environ.get("WHISPER_IDLE_UNLOAD_SECONDS", DEFAULT_IDLE_UNLOAD_SECONDS))
     dict_env = os.environ.get("WHISPER_DICTIONARY_PATH")
