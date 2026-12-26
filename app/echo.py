@@ -52,6 +52,10 @@ LAG_LEAD_MS = 20
 # the real recordings: 4096 taps gained only 0.2 - 0.5 dB but took 2.6x the
 # time (260 vs 100 ms for 25 s on an M5 Pro).
 TAPS = 2048
+# Measured on a 0.56 s "Ja." under music 10 dB quieter than the voice: with
+# 2048 taps the speech came out worse than it went in (correlation with the
+# clean speech 0.92 vs 0.95), with at most n / 16 taps better (0.96).
+MIN_SAMPLES_PER_TAP = 16
 WINDOW_S = 4.0
 HOP_S = 2.0
 # Frames for "where the reference plays" when the gain is measured.
@@ -154,7 +158,7 @@ def remove_echo(mic: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, Ech
             return mic, EchoReport(reason, lag_ms=hold.lag_ms)
         case EchoReason.NO_GAIN:
             return mic, EchoReport(reason, hold.reduction_db, hold.lag_ms)
-        case _:
+        case _:  # CANCELLED
             return hold.cancelled.astype(np.float32), EchoReport(reason, hold.reduction_db, hold.lag_ms)
 
 
@@ -229,7 +233,9 @@ def _sliding_echo(mic: np.ndarray, reference: np.ndarray) -> np.ndarray:
 def _fit_echo(mic: np.ndarray, reference: np.ndarray) -> np.ndarray:
     """Least-squares FIR echo path reference -> mic (Toeplitz normal equations)."""
     n = len(mic)
-    taps = min(TAPS, n)
+    # At least MIN_SAMPLES_PER_TAP samples per tap: on a short hold a long
+    # filter would fit the speech too and carve it out.
+    taps = max(1, min(TAPS, n // MIN_SAMPLES_PER_TAP))
     # Long enough that neither the correlations up to `taps` nor the first n
     # samples of the convolution wrap around.
     size = _fft_size(n + taps)

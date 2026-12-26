@@ -97,6 +97,14 @@ def test_music_is_removed_and_speech_kept(delay_ms, music_over_speech_db):
     assert correlation(mic, clean) < 0.6  # the input really was drowned in music
 
 
+def test_a_short_word_under_quiet_music_never_gets_worse():
+    ja = fixture_samples("speech_ja.wav")
+    music = synthetic_music(len(ja) / RATE + 0.01, seed=3)[: len(ja)]
+    mic = (ja + scaled_to(room_echo(music, 115.0), ja, -10.0)).astype(np.float32)
+    cleaned, _ = remove_echo(mic, music.astype(np.float32))
+    assert correlation(cleaned, ja) >= correlation(mic, ja)
+
+
 def test_lag_search_stays_within_500_ms():
     mic, reference, _, _ = hold(delay_ms=700.0, music_over_speech_db=10.0)
     lag, _ = find_lag(mic.astype(np.float64), reference.astype(np.float64))
