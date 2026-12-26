@@ -39,6 +39,7 @@ The server listens on `http://127.0.0.1:9876` only, so nothing outside your Mac 
 
 - The server listens on `127.0.0.1` only; nothing outside your Mac can reach it.
 - Your audio and the text never leave your Mac.
+- The server stores no audio. If the app sends what the Mac played (for music cancellation), that reference is processed in memory for this one request only and never written anywhere; the log gets numbers only (no text, no audio).
 - No account, no telemetry (`HF_HUB_DISABLE_TELEMETRY=1`).
 - The only network access is during install: uv, Python and the Python packages, and the model (from Hugging Face).
 - After that it works fully offline. The server runs with `HF_HUB_OFFLINE=1` and loads the model from `~/.cache/huggingface` without asking Hugging Face for updates, also when it wakes up after an idle unload.
@@ -52,6 +53,7 @@ Measured on a MacBook Pro M5 Pro (48 GB):
 | Transcribe 4.4 s of German speech | 0.18 - 0.20 s |
 | Wake up after a break (load model + warm-up) | 0.5 - 0.7 s |
 | A tap without speech | 0.02 - 0.06 s, returns nothing |
+| Subtract music from a 25 s hold | 0.10 s |
 | Memory while loaded / asleep | 2.7 GB / 0.17 GB |
 
 The app wakes the server the moment the dictation key goes down, so the wake-up happens while you are still speaking.
@@ -73,6 +75,13 @@ So `app/vad.py` first cuts every recording down to the speech:
 Whisper only ever sees speech, so it has no silence to fill.
 Saying "Vielen Dank" still works - only silence is blocked.
 
+**Music from the Mac's own speakers is subtracted.**
+With music playing on the built-in speakers, the mic hears the song and whisper writes down its lyrics instead of your sentence.
+The app can send what the Mac played during the hold as a second channel (see [API](#api)).
+`app/echo.py` then finds the speaker-to-mic delay (cross-correlation, 0 - 500 ms), fits the echo path by least squares in 4-second windows (the speaker DSP keeps changing its gain) and subtracts it before the VAD runs.
+On two real recordings (MacBook speakers and mic, music about as loud as the voice) the music dropped by 10.5 - 15.6 dB; whisper returned nothing usable without it (2/2) and the German sentence with it (2/2).
+It is skipped when nothing played (below -60 dBFS) or the mic does not hear the music (headphones: correlation below 0.15), and if subtracting would not lower the level, the original mic goes to whisper - it never makes a dictation worse.
+
 **Asleep until needed.**
 The model takes no memory until the app asks for it.
 After 30 minutes without dictation it is unloaded again.
@@ -93,12 +102,23 @@ Any client can use it; the protocol is three plain HTTP calls.
 | --- | --- | --- |
 | `/health` | GET | `{"model", "state", "ready"}`; `state` is `sleeping` or `ready`. |
 | `/start` | POST | Starts loading the model and returns the same body at once. |
-| `/transcribe` | POST | Body: 16 kHz mono 16-bit WAV; header `X-Language: de`, `en` or `auto` -> `{"text", "language", "ms"}`. |
+| `/transcribe` | POST | Body: 16 kHz mono 16-bit WAV; header `X-Language: de`, `en` or `auto` -> `{"text", "language", "ms", "echo"}`. |
 | `/dictionary` | GET / PUT | Read or update custom words (`initial_prompt`) and exact replacements: `{"words": [...], "replacements": {...}}`. Stored in `~/.config/whisper-service/dictionary.json` (auto-reloaded on file changes). |
 
 A client calls `/start` when recording begins, polls `/health` until `ready`, then sends the audio.
 While the model is still loading, `/transcribe` answers HTTP 503, so a client can simply retry.
 Audio in any other format is refused with HTTP 400 rather than guessed at.
+
+To have the music the Mac plays subtracted, send header `X-Echo-Reference: system-output` and a **2-channel** 16 kHz 16-bit WAV: channel 0 the mic, channel 1 the system output (mono mix), both starting at the same moment (an offset of up to 500 ms is found by the server).
+Stereo without that header, or the header with a mono body, is refused with HTTP 400.
+Every answer reports what happened in `echo`:
+
+```json
+"echo": {"applied": true, "reason": "cancelled", "reduction_db": 9.6, "lag_ms": 110.6}
+```
+
+`reason` is `cancelled`, `silent_reference` (nothing played), `no_echo_found` (the mic does not hear it, e.g. headphones), `no_gain` (subtracting did not lower the level, so the original mic was used) or `not_sent` (mono request).
+`reduction_db` is how much quieter the mic got where the reference plays (speech included), `lag_ms` the delay found; both are `null` when not measured.
 
 Try it by hand:
 
@@ -145,6 +165,7 @@ uv run uvicorn --factory app.server:create_default_app --host 127.0.0.1 --port 9
 ```
 app/audio.py         WAV bytes -> float samples, strict 16 kHz / 16-bit
 app/dictionary.py    custom words (initial_prompt) and word-boundary replacements
+app/echo.py          subtract the music the Mac played (X-Echo-Reference)
 app/vad.py           keep only the speech (Silero VAD); empty if nobody spoke
 app/model_source.py  model repo -> local directory; downloads only if not cached
 app/engine.py        sleeping / loading / ready, idle unload, the worker thread
@@ -152,7 +173,7 @@ app/decoding.py      greedy decoding, prompt per language, repetition-loop guard
 app/mlx_backend.py   whisper on MLX (load, unload, transcribe)
 app/server.py        the HTTP API (FastAPI)
 scripts/install.sh   install, update and restart the LaunchAgent
-tests/               API, audio, VAD, decoding and offline model loading tests
+tests/               API, audio, echo, VAD, decoding and offline model loading tests
 ```
 
 ## License

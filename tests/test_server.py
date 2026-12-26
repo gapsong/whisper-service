@@ -4,12 +4,15 @@ import threading
 import time
 
 import pytest
+import numpy as np
 from fastapi.testclient import TestClient
 
+import app.server
 from app.dictionary import DictionaryStore
 from app.engine import LOADING, READY, SLEEPING, Engine
 from app.server import create_app
-from tests.wav import fixture_bytes, one_second_of_silence
+from tests.echo_signals import correlation, energy_db, room_echo, scaled_to, synthetic_music
+from tests.wav import fixture_bytes, fixture_samples, make_wav, one_second_of_silence
 
 SPEECH = fixture_bytes("speech_message.wav")
 
@@ -24,6 +27,7 @@ class FakeBackend:
         self.unloads = 0
         self.languages = []
         self.prompts = []
+        self.samples = []
         self.reply_text = reply_text
 
     def load(self):
@@ -39,6 +43,7 @@ class FakeBackend:
     def transcribe(self, samples, language, initial_prompt=None):
         self.languages.append(language)
         self.prompts.append(initial_prompt)
+        self.samples.append(samples)
         return {"text": self.reply_text, "language": language or "de"}
 
 
@@ -241,3 +246,100 @@ def test_dictionary_put_rejects_oversized_word(backend):
         resp = client.put("/dictionary", json={"words": ["x" * 250], "replacements": {}})
         assert resp.status_code == 400
         assert "characters" in resp.json()["detail"]
+
+
+# --- music from the Mac's own speakers (X-Echo-Reference) ---------------------
+
+ECHO_HEADERS = {"Content-Type": "audio/wav", "X-Language": "de", "X-Echo-Reference": "system-output"}
+NOT_SENT = {"applied": False, "reason": "not_sent", "reduction_db": None, "lag_ms": None}
+
+
+def stereo_wav(mic, system_output):
+    frames = np.stack([mic, system_output], axis=1).reshape(-1)
+    return make_wav(np.clip(frames * 32768, -32768, 32767).astype(np.int16), channels=2)
+
+
+def music_over_speech():
+    """(mic, system output, clean speech): speech in the middle of 5 s of
+    synthetic music that reaches the mic 115 ms late, as loud as the voice."""
+    speech = fixture_samples("speech_message.wav")
+    start = int(1.5 * 16_000)
+    clean = np.zeros(start + len(speech) + start, dtype=np.float32)
+    clean[start:start + len(speech)] = speech
+    music = synthetic_music(len(clean) / 16_000)
+    music_in_mic = scaled_to(room_echo(music, delay_ms=115.0), speech, 0.0)
+    return (clean + music_in_mic).astype(np.float32), music.astype(np.float32), clean, music_in_mic
+
+
+@pytest.fixture
+def ready_client(backend):
+    backend.allow_load.set()
+    with make_client(backend) as client:
+        client.post("/start")
+        wait_for(lambda: is_ready(client))
+        yield client
+
+
+def test_music_is_subtracted_before_the_vad_and_whisper(backend, ready_client, monkeypatch):
+    mic, system_output, clean, music_in_mic = music_over_speech()
+    seen_by_vad = []
+
+    def passthrough_vad(samples):
+        # Whisper then gets exactly what the VAD got, so it can be compared
+        # sample by sample with the clean speech.
+        seen_by_vad.append(samples)
+        return samples
+
+    monkeypatch.setattr(app.server, "keep_speech", passthrough_vad)
+
+    response = ready_client.post("/transcribe", content=stereo_wav(mic, system_output), headers=ECHO_HEADERS)
+
+    assert response.status_code == 200
+    (received,) = backend.samples
+    assert received is seen_by_vad[0]  # cancellation ran before the VAD
+    assert len(received) == len(clean)
+    music_left = energy_db(music_in_mic) - energy_db(received - clean)
+    assert music_left >= 10.0, f"music only {music_left:.1f} dB lower"
+    assert correlation(received, clean) > 0.9
+    echo = response.json()["echo"]
+    assert echo["applied"] is True and echo["reason"] == "cancelled"
+    assert echo["lag_ms"] == pytest.approx(115.0, abs=1.0)
+    assert echo["reduction_db"] > 3.0
+
+
+def test_silent_system_output_keeps_the_real_vad_path(backend, ready_client):
+    speech = fixture_samples("speech_message.wav")
+    response = ready_client.post("/transcribe", content=stereo_wav(speech, np.zeros_like(speech)),
+                                 headers=ECHO_HEADERS)
+    assert response.status_code == 200
+    assert response.json()["text"] == "Hallo Welt"
+    assert response.json()["echo"] == {"applied": False, "reason": "silent_reference",
+                                       "reduction_db": None, "lag_ms": None}
+    assert len(backend.samples) == 1
+
+
+def test_stereo_without_echo_header_is_400(backend, ready_client):
+    speech = fixture_samples("speech_message.wav")
+    response = ready_client.post("/transcribe", content=stereo_wav(speech, speech),
+                                 headers={"Content-Type": "audio/wav"})
+    assert response.status_code == 400
+    assert "X-Echo-Reference: system-output" in response.json()["detail"]
+    assert backend.samples == []
+
+
+def test_echo_header_with_mono_body_is_400(backend, ready_client):
+    response = ready_client.post("/transcribe", content=SPEECH, headers=ECHO_HEADERS)
+    assert response.status_code == 400
+    assert "needs 2 channels" in response.json()["detail"]
+    assert backend.samples == []
+
+
+def test_mono_reports_echo_not_sent(ready_client):
+    response = ready_client.post("/transcribe", content=SPEECH, headers={"Content-Type": "audio/wav"})
+    assert response.json()["echo"] == NOT_SENT
+
+
+def test_silence_reports_echo_too(ready_client):
+    response = ready_client.post("/transcribe", content=one_second_of_silence(),
+                                 headers={"Content-Type": "audio/wav"})
+    assert response.json() == {"text": "", "language": None, "ms": response.json()["ms"], "echo": NOT_SENT}

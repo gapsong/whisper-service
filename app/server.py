@@ -6,7 +6,9 @@ only its server URL.
     GET  /health      -> {"model", "state", "ready"}     state: sleeping | ready
     POST /start       -> same body; starts loading the model, never blocks
     POST /transcribe  -> body: 16 kHz mono 16-bit WAV, header X-Language: de|en|auto
-                      <- {"text", "language", "ms"}
+                         (or 2 channels mic + system output with the header
+                         X-Echo-Reference: system-output, see app/echo.py)
+                      <- {"text", "language", "ms", "echo"}
     GET  /dictionary  -> {"words": [...], "replacements": {...}}
     PUT  /dictionary  -> body: {"words": [...], "replacements": {...}}
                       <- normalized dictionary (saved immediately)
@@ -14,7 +16,8 @@ only its server URL.
 While the model is still loading, /transcribe answers 503. Both clients poll
 /health after /start and also retry 500/503, so a cold start just works.
 
-Before whisper runs, the recording is cut down to the parts with speech
+If the client sent what the Mac played, that music is first subtracted from
+the mic (app/echo.py). Before whisper runs, the recording is cut down to the parts with speech
 (app/vad.py). A recording without speech gets {"text": ""} at once, even while
 the model sleeps - otherwise whisper would answer it with "Vielen Dank.".
 
@@ -35,6 +38,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.audio import AudioError, decode_wav
+from app.echo import subtract_reference
 from app.dictionary import (
     DEFAULT_DICTIONARY_PATH,
     DictionaryData,
@@ -95,19 +99,26 @@ def create_app(
         return saved.to_dict()
 
     @app.post("/transcribe")
-    async def transcribe(request: Request, x_language: Optional[str] = Header(default=None)):
+    async def transcribe(
+        request: Request,
+        x_language: Optional[str] = Header(default=None),
+        x_echo_reference: Optional[str] = Header(default=None),
+    ):
         language = None if x_language in (None, "", "auto") else x_language
         try:
-            samples = decode_wav(await request.body())
+            recording = decode_wav(await request.body(), x_echo_reference)
         except AudioError as exc:
             return JSONResponse(status_code=400, content={"detail": str(exc)})
 
         started = time.monotonic()
-        # Off the event loop: the VAD takes a few ms per second of audio.
-        speech = await run_in_threadpool(keep_speech, samples)
+        # Off the event loop: echo cancellation takes ~100 ms for 25 s of
+        # audio, the VAD a few ms per second. The music goes first, so the VAD
+        # and whisper only ever see the cleaned mic.
+        mic, echo = await run_in_threadpool(subtract_reference, recording.mic, recording.reference)
+        speech = await run_in_threadpool(keep_speech, mic)
         if speech.size == 0:
             elapsed_ms = round((time.monotonic() - started) * 1000)
-            return {"text": "", "language": language, "ms": elapsed_ms}
+            return {"text": "", "language": language, "ms": elapsed_ms, "echo": echo.to_dict()}
 
         dictionary = store.load()
         try:
@@ -119,7 +130,7 @@ def create_app(
             return JSONResponse(status_code=503, content={"detail": "model is loading, retry"})
         text = dictionary.apply_replacements(result["text"])
         elapsed_ms = round((time.monotonic() - started) * 1000)
-        return {"text": text, "language": result["language"], "ms": elapsed_ms}
+        return {"text": text, "language": result["language"], "ms": elapsed_ms, "echo": echo.to_dict()}
 
     return app
 

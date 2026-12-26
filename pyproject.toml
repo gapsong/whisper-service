@@ -9,6 +9,7 @@ dependencies = [
     "fastapi",
     "mlx-whisper",
     "numpy",
+    "scipy",
     "silero-vad-lite>=0.2.1",
     "uvicorn",
 ]
