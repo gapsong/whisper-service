@@ -1139,6 +1139,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "mlx-whisper" },
     { name = "numpy" },
+    { name = "scipy" },
     { name = "silero-vad-lite" },
     { name = "uvicorn" },
 ]
@@ -1154,6 +1155,7 @@ requires-dist = [
     { name = "fastapi" },
     { name = "mlx-whisper" },
     { name = "numpy" },
+    { name = "scipy" },
     { name = "silero-vad-lite", specifier = ">=0.2.1" },
     { name = "uvicorn" },
 ]
